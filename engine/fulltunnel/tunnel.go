@@ -1,8 +1,10 @@
-// Package fulltunnel sends all of the Mac's traffic into a local SOCKS port, so
+//go:build !android
+
+// Package fulltunnel sends all of the computer's traffic into a local SOCKS port, so
 // that apps which ignore the system proxy are covered too.
 //
-// macOS lets only an administrator add a network interface, so a helper (this
-// same program, started again through macOS's password prompt) does that part.
+// Only an administrator may add a network interface, so a helper (this same
+// program, started again through the system's password prompt) does that part.
 // The helper connects back over a private socket and undoes everything as soon
 // as that socket closes, which also happens when the app crashes.
 package fulltunnel
@@ -13,32 +15,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
-
-// Arg is the first argument of the helper: a program that uses this package
-// calls Helper when it is started with it.
-const Arg = "full-tunnel-helper"
-
-// ErrCancelled means that the password was not entered.
-var ErrCancelled = errors.New("the Mac's password was not entered. It is needed to cover every app")
-
-// Route is the way out of this Mac.
-type Route struct {
-	Iface   string `json:"iface"`
-	Gateway string `json:"gateway,omitempty"`
-}
 
 type request struct {
 	ID    int      `json:"id"`
@@ -76,17 +60,9 @@ type Tunnel struct {
 	route  Route
 }
 
-// launch is replaced in tests, which cannot enter a password.
-var launch = func(ctx context.Context, program, socket, spoofer, prompt string) *exec.Cmd {
-	sh := quote(program) + " " + Arg + " " + quote(socket) + " " + quote(spoofer)
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	return exec.CommandContext(ctx, "/usr/bin/osascript", "-e",
-		`do shell script "`+r.Replace(sh)+`" with prompt "`+r.Replace(prompt)+`" with administrator privileges`)
-}
-
-var helperUser uint32 = 0 // whom to expect on the other end
-
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// launch starts the helper as administrator; the command ends when the helper
+// does. Tests replace it, because they cannot enter a password.
+var launch = launchHelper
 
 // start brings up the helper, unless it already runs. t.mu is held.
 func (t *Tunnel) start(ctx context.Context) error {
@@ -137,7 +113,7 @@ func (t *Tunnel) start(ctx context.Context) error {
 	go func() {
 		for {
 			c, err := l.AcceptUnix()
-			if err == nil && !fromUser(c, helperUser) {
+			if err == nil && !trusted(c, program) {
 				c.Close()
 				continue
 			}
@@ -157,25 +133,11 @@ func (t *Tunnel) start(ctx context.Context) error {
 		stop() // also closes the password prompt
 		return ctx.Err()
 	case <-gone:
-		if strings.Contains(out.String(), "-128") {
+		if cancelled(cmd, out.String()) {
 			return ErrCancelled
 		}
 		return fmt.Errorf("the helper did not start: %s", strings.TrimSpace(out.String()))
 	}
-}
-
-// fromUser reports whether the other end of c runs as the given user.
-func fromUser(c *net.UnixConn, uid uint32) bool {
-	raw, err := c.SyscallConn()
-	if err != nil {
-		return false
-	}
-	ok := false
-	_ = raw.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
-		ok = err == nil && cred.Uid == uid
-	})
-	return ok
 }
 
 // call sends r and waits for its answer. t.mu is held.
@@ -210,7 +172,7 @@ func (t *Tunnel) Route() (Route, error) {
 		return lookup("1.1.1.1")
 	}
 	// The tunnel is up, so ask for the route below it.
-	if strings.HasPrefix(old.Iface, "utun") {
+	if IsVPN(old.Iface) {
 		if i, err := net.InterfaceByName(old.Iface); err == nil && i.Flags&net.FlagUp != 0 {
 			return old, nil
 		}
@@ -234,9 +196,6 @@ func (t *Tunnel) Up(ctx context.Context, port int, r Route, hosts []string) erro
 	t.device, t.route = a.Device, r
 	return nil
 }
-
-// CheckURL is loaded by Check. A var so tests can replace it.
-var CheckURL = "https://www.cloudflare.com/cdn-cgi/trace"
 
 // Check makes sure that an ordinary connection, one that knows nothing about a
 // proxy, really goes through the tunnel and loads a page.
@@ -268,23 +227,6 @@ func (t *Tunnel) Covers() error {
 		return errors.New("this Mac did not send its traffic into the tunnel. Another VPN may be in the way")
 	}
 	return nil
-}
-
-func load(ctx context.Context, url string) error {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	tr := &http.Transport{DisableKeepAlives: true} // no Proxy: the point of it
-	res, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	_, err = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-	return err
 }
 
 // Down gives the Mac its own route back. The helper stays, so that the next Up
@@ -342,33 +284,13 @@ func (t *Tunnel) Close() {
 	t.conn, t.device = nil, ""
 }
 
-// lookup asks macOS which way a packet for dest would go.
-func lookup(dest string) (Route, error) {
-	out, err := exec.Command("/sbin/route", "-n", "get", dest).Output()
-	if err != nil {
-		return Route{}, errors.New("this Mac is not connected to a network")
-	}
-	r := parseRoute(string(out))
-	if r.Iface == "" {
-		return Route{}, errors.New("this Mac is not connected to a network")
-	}
-	return r, nil
-}
+// WayOut is the way out of this computer below a tunnel.
+func WayOut() (Route, error) { return lookup("default") }
 
-func parseRoute(out string) Route {
-	var r Route
-	for _, line := range strings.Split(out, "\n") {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), ":")
-		switch v = strings.TrimSpace(v); k {
-		case "interface":
-			r.Iface = v
-		case "gateway":
-			if net.ParseIP(v) != nil {
-				r.Gateway = v
-			}
-		}
-	}
-	return r
+// OverVPN reports whether a VPN carries this computer's traffic.
+func OverVPN() bool {
+	r, err := lookup("1.1.1.1")
+	return err == nil && IsVPN(r.Iface)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

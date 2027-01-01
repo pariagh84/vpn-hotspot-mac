@@ -1,11 +1,11 @@
 import AppKit
 // icon.swift <app> <assets folder> <out.png>: draws a 1024 px icon on Apple's grid.
-let a = CommandLine.arguments, app = a[1], assets = a[2]
+let a = CommandLine.arguments, app = a[1], assets = a[2], square = a.count > 4 // square: the picture alone, without rounded corners
 func c(_ h: UInt32, _ al: CGFloat = 1) -> NSColor { NSColor(srgbRed: CGFloat(h >> 16 & 255) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: al) }
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 let g = NSGraphicsContext.current!; g.imageInterpolation = .high; g.shouldAntialias = true
-let box = NSRect(x: 100, y: 100, width: 824, height: 824), plate = NSBezierPath(roundedRect: box, xRadius: 186, yRadius: 186)
+let box = NSRect(x: 100, y: 100, width: 824, height: 824), plate = NSBezierPath(roundedRect: box, xRadius: square ? 0 : 186, yRadius: square ? 0 : 186)
 func shadowed(_ blur: CGFloat, _ dy: CGFloat, _ color: NSColor, _ draw: () -> Void) { g.saveGraphicsState(); let s = NSShadow(); s.shadowBlurRadius = blur; s.shadowOffset = NSSize(width: 0, height: dy); s.shadowColor = color; s.set(); draw(); g.restoreGraphicsState() }
 func gradient(_ top: NSColor, _ bottom: NSColor) { NSGradient(starting: top, ending: bottom)!.draw(in: plate, angle: -90) }
 func line(_ p: NSBezierPath, _ w: CGFloat, _ color: NSColor) { p.lineWidth = w; p.lineCapStyle = .round; p.lineJoinStyle = .round; color.setStroke(); p.stroke() }
@@ -14,7 +14,7 @@ func fill(_ p: NSBezierPath, _ top: NSColor, _ bottom: NSColor) { NSGradient(sta
 func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> NSBezierPath { NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: r * 2, height: r * 2)) }
 func round(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -> NSBezierPath { NSBezierPath(roundedRect: NSRect(x: x, y: y, width: w, height: h), xRadius: r, yRadius: r) }
 func glow(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ color: NSColor) { NSGradient(starting: color, ending: color.withAlphaComponent(0))!.draw(fromCenter: NSPoint(x: x, y: y), radius: 0, toCenter: NSPoint(x: x, y: y), radius: r, options: []) }
-shadowed(28, -12, c(0, 0.35)) { c(0x222222).setFill(); plate.fill() }
+if !square { shadowed(28, -12, c(0, 0.35)) { c(0x222222).setFill(); plate.fill() } }
 g.saveGraphicsState(); plate.addClip()
 switch app {
 case "ShirOKhorshid":
@@ -27,6 +27,53 @@ case "ShirOKhorshid":
     let lion = image("lion.png"), w: CGFloat = 466, h = w * 536 / 600
     shadowed(16, -7, c(0x6B4300, 0.38)) { lion.draw(in: NSRect(x: 512 - w / 2, y: 512 - h / 2, width: w, height: h)) }
 case "AzadiTunnel": image("icon-original.png").draw(in: box)
+case "Kabootar":
+    // A niche of a pigeon tower, lit, with a pigeon that came home.
+    fill(NSBezierPath(rect: box), c(0xEBC79B), c(0xB87445))
+    func niche(_ x: CGFloat, _ low: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSBezierPath {
+        let p = NSBezierPath(), l = x - w / 2, r = x + w / 2, top = low + h, spring = top - w * 0.62
+        p.move(to: NSPoint(x: l, y: low)); p.line(to: NSPoint(x: l, y: spring))
+        p.curve(to: NSPoint(x: x, y: top), controlPoint1: NSPoint(x: l, y: spring + w * 0.36), controlPoint2: NSPoint(x: x - w * 0.16, y: top - w * 0.10))
+        p.curve(to: NSPoint(x: r, y: spring), controlPoint1: NSPoint(x: x + w * 0.16, y: top - w * 0.10), controlPoint2: NSPoint(x: r, y: spring + w * 0.36))
+        p.line(to: NSPoint(x: r, y: low)); p.close(); return p
+    }
+    for x: CGFloat in [118, 906] { fill(niche(x, 262, 150, 300), c(0x5E3A22), c(0x8C5B39)) }
+    for x: CGFloat in [172, 852] { fill(niche(x, 690, 150, 300), c(0x6B452B), c(0x9A683F)) }
+    for y: CGFloat in [236, 664] { for (x, w) in [(100, 158), (766, 158)] as [(CGFloat, CGFloat)] { c(0x7B4B2B, 0.45).setFill(); NSRect(x: x, y: y, width: w, height: 9).fill(); c(0xFFE9C9, 0.55).setFill(); NSRect(x: x, y: y - 7, width: w, height: 7).fill() } }
+    shadowed(34, -10, c(0x4A2A14, 0.55)) { c(0xF4DDBC).setFill(); niche(512, 196, 540, 664).fill() }
+    let door = niche(512, 196, 462, 612)
+    fill(door, c(0x0E5D58), c(0x35C2B2))
+    g.saveGraphicsState(); door.addClip()
+    glow(512, 430, 330, c(0xD8FFF4, 0.75))
+    c(0x0A4A46, 0.55).setFill(); NSRect(x: 260, y: 196, width: 504, height: 16).fill(); g.restoreGraphicsState()
+    // the sill
+    shadowed(18, -8, c(0x4A2A14, 0.45)) { fill(round(206, 158, 612, 52, 20), c(0xFBE9CF), c(0xE2BC8C)) }
+    let bird = NSBezierPath(); bird.move(to: NSPoint(x: 276, y: 236))
+    bird.curve(to: NSPoint(x: 428, y: 366), controlPoint1: NSPoint(x: 322, y: 272), controlPoint2: NSPoint(x: 360, y: 322))
+    bird.curve(to: NSPoint(x: 560, y: 470), controlPoint1: NSPoint(x: 482, y: 400), controlPoint2: NSPoint(x: 528, y: 424))
+    bird.curve(to: NSPoint(x: 655, y: 552), controlPoint1: NSPoint(x: 574, y: 524), controlPoint2: NSPoint(x: 606, y: 554))
+    bird.curve(to: NSPoint(x: 722, y: 500), controlPoint1: NSPoint(x: 692, y: 550), controlPoint2: NSPoint(x: 716, y: 528))
+    bird.line(to: NSPoint(x: 764, y: 482)); bird.line(to: NSPoint(x: 720, y: 470))
+    bird.curve(to: NSPoint(x: 668, y: 296), controlPoint1: NSPoint(x: 738, y: 414), controlPoint2: NSPoint(x: 722, y: 338))
+    bird.curve(to: NSPoint(x: 500, y: 244), controlPoint1: NSPoint(x: 624, y: 260), controlPoint2: NSPoint(x: 566, y: 244))
+    bird.curve(to: NSPoint(x: 330, y: 230), controlPoint1: NSPoint(x: 440, y: 244), controlPoint2: NSPoint(x: 392, y: 256))
+    bird.line(to: NSPoint(x: 268, y: 206)); bird.close()
+    for x: CGFloat in [536, 590] { let leg = NSBezierPath(); leg.move(to: NSPoint(x: x, y: 262)); leg.line(to: NSPoint(x: x + 4, y: 214)); leg.line(to: NSPoint(x: x + 34, y: 212)); line(leg, 13, c(0xE2683C)) }
+    shadowed(22, -10, c(0x06302D, 0.5)) { c(0xFFFFFF).setFill(); bird.fill() }
+    fill(bird, c(0xFFFFFF), c(0xE9DDCB))
+    g.saveGraphicsState(); bird.addClip()
+    glow(640, 440, 92, c(0x35C2B2, 0.55)); glow(672, 420, 70, c(0xA87BD0, 0.35))  // the shimmer on the neck
+    g.restoreGraphicsState()
+    let wing = NSBezierPath(); wing.move(to: NSPoint(x: 596, y: 404))
+    wing.curve(to: NSPoint(x: 318, y: 264), controlPoint1: NSPoint(x: 508, y: 446), controlPoint2: NSPoint(x: 396, y: 340))
+    wing.curve(to: NSPoint(x: 600, y: 320), controlPoint1: NSPoint(x: 420, y: 268), controlPoint2: NSPoint(x: 560, y: 262))
+    wing.curve(to: NSPoint(x: 596, y: 404), controlPoint1: NSPoint(x: 622, y: 350), controlPoint2: NSPoint(x: 618, y: 384)); wing.close()
+    fill(wing, c(0xE8DAC5), c(0xC7B195))
+    g.saveGraphicsState(); wing.addClip()
+    for d: CGFloat in [0, 46] { let bar = NSBezierPath(); bar.move(to: NSPoint(x: 470 - d, y: 420 - d * 0.5)); bar.curve(to: NSPoint(x: 520 - d, y: 262), controlPoint1: NSPoint(x: 500 - d, y: 370), controlPoint2: NSPoint(x: 522 - d, y: 320)); line(bar, 15, c(0x8B7358, 0.75)) }
+    g.restoreGraphicsState()
+    c(0xFFFFFF).setFill(); circle(664, 502, 17).fill(); c(0xE2683C).setFill(); circle(664, 502, 14).fill(); c(0x2A1A10).setFill(); circle(664, 502, 8).fill()
+    let beak = NSBezierPath(); beak.move(to: NSPoint(x: 719, y: 503)); beak.line(to: NSPoint(x: 770, y: 481)); beak.line(to: NSPoint(x: 719, y: 468)); beak.close(); c(0xC98A5B).setFill(); beak.fill()
 case "SNISpoofer":
     // The web, wearing a mask.
     gradient(c(0x5A4BE8), c(0x1A1546)); glow(512, 560, 520, c(0x8E7BFF, 0.45))
@@ -85,5 +132,5 @@ default: // VPNHotspot
     let tick = NSBezierPath(); tick.move(to: NSPoint(x: 696, y: 396)); tick.line(to: NSPoint(x: 727, y: 364)); tick.line(to: NSPoint(x: 782, y: 428)); line(tick, 28, c(0xFFFFFF))
 }
 g.restoreGraphicsState()
-let rim = NSBezierPath(roundedRect: box.insetBy(dx: 2, dy: 2), xRadius: 184, yRadius: 184); rim.lineWidth = 4; c(0xFFFFFF, 0.14).setStroke(); rim.stroke()
+let rim = NSBezierPath(roundedRect: box.insetBy(dx: 2, dy: 2), xRadius: 184, yRadius: 184); rim.lineWidth = 4; c(0xFFFFFF, 0.14).setStroke(); if !square { rim.stroke() }
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: a[3]))

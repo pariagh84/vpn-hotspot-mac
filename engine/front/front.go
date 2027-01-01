@@ -194,17 +194,24 @@ func (f *Front) Traffic() (up, down int64) {
 // ProbeURL answers with the visitor's country. A var so tests can replace it.
 var ProbeURL = "https://www.cloudflare.com/cdn-cgi/trace"
 
+func (f *Front) transport() *http.Transport {
+	return &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		d, err := xnet.ParseDestination(network + ":" + addr)
+		if err != nil {
+			return nil, err
+		}
+		return xcore.Dial(ctx, f.inst, d)
+	}}
+}
+
+// Client returns an HTTP client whose traffic goes through the tunnel.
+func (f *Front) Client() *http.Client { return &http.Client{Transport: f.transport()} }
+
 // Probe loads a page through the tunnel and returns the country it comes out in
 // and how long the request took.
 func (f *Front) Probe(ctx context.Context) (country string, took time.Duration, err error) {
-	tr := &http.Transport{DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			d, err := xnet.ParseDestination(network + ":" + addr)
-			if err != nil {
-				return nil, err
-			}
-			return xcore.Dial(ctx, f.inst, d)
-		}}
+	tr := f.transport()
+	tr.DisableKeepAlives = true
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ProbeURL, nil)
 	if err != nil {

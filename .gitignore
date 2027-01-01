@@ -1,3 +1,10 @@
 .DS_Store
 build/
 cores/
+pictures/
+shell/assets/*
+!shell/assets/.gitkeep
+android/app/src/main/assets/
+android/app/src/main/jniLibs/
+android/.gradle/
+*.syso

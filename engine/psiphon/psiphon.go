@@ -11,10 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"macvpn/fulltunnel"
 )
 
 // Options says what to run.
@@ -27,6 +30,9 @@ type Options struct {
 	Port    int      // local SOCKS port
 	Iface   string   // network interface to use, or "" to let macOS choose
 	DNS     []string // asked on Iface
+	Choice  *Choice  // how to connect, or nil to leave it to the core
+	Edges   []string // the CDN addresses of Choice that are worth trying
+	Public  bool     // the second of Choice's two steps
 }
 
 // Notice is one line the core prints.
@@ -41,6 +47,8 @@ type Event struct {
 	Region    string   // exit country, when it becomes known
 	Regions   []string // countries that can be chosen
 	Problem   string
+	Tried     int  // CDN addresses tried so far
+	Found     bool // one of them works
 }
 
 // Client is a running core.
@@ -71,6 +79,11 @@ func Start(o Options, on func(Event)) (*Client, error) {
 	if cfg["RemoteServerListURLs"] == nil {
 		cfg["DisableRemoteServerListFetcher"] = true
 	}
+	if o.Choice != nil {
+		if err := o.Choice.apply(cfg, o.Edges, o.Public); err != nil {
+			return nil, err
+		}
+	}
 	data, _ := json.Marshal(cfg)
 	path := filepath.Join(o.Dir, "client.json")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -86,6 +99,7 @@ func Start(o Options, on func(Event)) (*Client, error) {
 		args = append(args, "-bindInterface", o.Iface, "-bindDNSServers", strings.Join(append(o.DNS[:len(o.DNS):len(o.DNS)], "8.8.8.8", "1.1.1.1"), ","))
 	}
 	c.cmd = exec.Command(o.Core, args...)
+	fulltunnel.Hide(c.cmd)
 	out, err := c.cmd.StderrPipe()
 	if err != nil {
 		return nil, err
@@ -103,6 +117,8 @@ func Start(o Options, on func(Event)) (*Client, error) {
 	}()
 	return c, nil
 }
+
+var scanned = regexp.MustCompile(`^cdn fronting scan progress \(attempts: (\d+)`)
 
 // Follow turns the core's output into events until r ends.
 func Follow(r io.Reader, on func(Event)) {
@@ -129,6 +145,13 @@ func Follow(r io.Reader, on func(Event)) {
 				}
 			}
 			on(e)
+		case "Info":
+			if m := scanned.FindStringSubmatch(str("message")); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				on(Event{Tried: n})
+			} else if strings.HasPrefix(str("message"), "cdn fronting scan found") {
+				on(Event{Found: true})
+			}
 		case "Error", "SocksProxyPortInUse", "UpstreamProxyError":
 			p := str("message")
 			if p == "" {
@@ -146,7 +169,9 @@ func (c *Client) Done() <-chan struct{} { return c.done }
 // Close stops the core and waits for it.
 func (c *Client) Close() {
 	c.once.Do(func() {
-		_ = c.cmd.Process.Signal(os.Interrupt)
+		if c.cmd.Process.Signal(os.Interrupt) != nil { // Windows has no such signal
+			_ = c.cmd.Process.Kill()
+		}
 		select {
 		case <-c.done:
 		case <-time.After(3 * time.Second):
@@ -167,8 +192,7 @@ func stopLeftover(pidFile, core string) {
 	if err != nil || pid < 2 {
 		return
 	}
-	out, err := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
-	if err == nil && strings.TrimSpace(string(out)) == core {
+	if programOf(pid) == core {
 		if p, err := os.FindProcess(pid); err == nil {
 			_ = p.Kill()
 		}

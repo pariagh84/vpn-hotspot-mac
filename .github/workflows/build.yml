@@ -1,0 +1,132 @@
+name: Build
+on:
+  push:
+    branches: [main, dev]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+    inputs:
+      live: { type: boolean, default: false, description: Also connect for real }
+permissions: { contents: read }
+concurrency: { group: "build-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  desktop:
+    name: ${{ matrix.system }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, system: windows, arch: amd64 }
+          - { runner: windows-2022, system: windows, arch: arm64 }
+          - { runner: ubuntu-22.04, system: linux, arch: amd64 }
+          - { runner: ubuntu-22.04-arm, system: linux, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.5", cache-dependency-path: "**/go.sum" }
+      - if: matrix.system == 'linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libgtk-3-dev libwebkit2gtk-4.1-dev xvfb imagemagick policykit-1 desktop-file-utils >/dev/null
+      - if: matrix.system == 'windows'
+        run: ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" || choco install innosetup -y --no-progress
+      - name: Engines
+        run: bash packaging/cores.sh cores ${{ matrix.system }} ${{ matrix.arch }}
+      - name: Packages
+        run: |
+          export CORES="$PWD/cores" REPO="${GITHUB_REPOSITORY#*/}"
+          for a in $(ls apps | grep -v Kit); do
+            [ "$a-${{ matrix.system }}-${{ matrix.arch }}" = SNISpoofer-windows-arm64 ] && continue
+            bash packaging/desktop.sh "$a" ${{ matrix.system }} ${{ matrix.arch }}
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.system }}-${{ matrix.arch }}", path: build/*, retention-days: 5 }
+      - name: Tests of the engine
+        if: matrix.arch == 'amd64' || matrix.system == 'linux'
+        run: |
+          cd engine && go vet ./... && go test ./... 2>&1 | tee ../tests.txt
+      - name: The converter's files, read by the apps they are for
+        if: matrix.system == 'linux' && matrix.arch == 'amd64'
+        run: |
+          [ -d engine/convert ] || exit 0
+          mkdir -p /tmp/fmt /tmp/real && (cd engine && OUT=/tmp/fmt go test -count=1 -run TestVPN ./convert)
+          get() { curl -fsSL --retry 4 -o "$3" "$1"; echo "$2  $3" | sha256sum -c --quiet -; }
+          get https://github.com/SagerNet/sing-box/releases/download/v1.14.13/sing-box-1.14.13-linux-amd64.tar.gz 330664c1c5e10594ca2800a92365459afff3edaf1fae23d8231704f9c136bdb6 /tmp/real/s.tgz
+          get https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-compatible-v1.19.36.gz fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69 /tmp/real/m.gz
+          cd /tmp/real && tar xzf s.tgz --strip-components=1 && gunzip -f m.gz && chmod +x m
+          for f in /tmp/fmt/*sing-box.json; do ./sing-box check -c "$f" && echo "ok: sing-box reads $(basename "$f")"; done
+          for f in /tmp/fmt/*clash.yaml; do ./m -t -d /tmp/real -f "$f" | tail -1; done
+      - name: The real tunnel
+        if: matrix.arch == 'amd64' || matrix.system == 'linux'
+        run: |
+          cd engine/fulltunnel
+          if [ "${{ matrix.system }}" = windows ]; then go test -c -o t.exe . && cp ../../cores/wintun.dll . && REAL=all ./t.exe -test.run TestReal -test.v
+          else go test -c -o t . && sudo REAL=all ./t -test.run TestReal -test.v; fi
+      - name: Open every window
+        if: "!cancelled() && (matrix.arch == 'amd64' || matrix.system == 'linux')"
+        run: bash ci/windows.sh ${{ matrix.system }} ${{ matrix.arch }}
+      - name: Connect for real
+        if: "!cancelled() && matrix.arch == 'amd64' && (github.ref_name == 'dev' || inputs.live)"
+        run: |
+          [ -f cores/psiphon-core* ] || exit 0
+          for a in shir kabootar; do
+            if [ "${{ matrix.system }}" = windows ]; then python ci/live.py cores $a; else sudo python3 ci/live.py cores $a; fi || bad=1
+          done; exit ${bad:-0}
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && (matrix.arch == 'amd64' || matrix.system == 'linux')"
+        with: { name: "pictures-${{ matrix.system }}-${{ matrix.arch }}", path: pictures, retention-days: 5 }
+
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { arch: [arm64, arm, amd64] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.5", cache-dependency-path: "**/go.sum" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - name: Engines
+        run: ANDROID_NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK}" bash packaging/cores.sh cores android ${{ matrix.arch }}
+      - name: Packages
+        run: |
+          export CORES="$PWD/cores"
+          for a in $(ls apps | grep -v Kit); do bash packaging/android.sh "$a" ${{ matrix.arch }}; done
+          mkdir -p tool && cp "$(ls -d $ANDROID_HOME/build-tools/35*/lib | tail -1)/apksigner.jar" tool/
+          for f in build/*-unsigned.apk; do "$(ls -d $ANDROID_HOME/build-tools/35*| tail -1)/zipalign" -c -P 16 4 "$f" || { echo "not aligned: $f"; exit 1; }; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.arch }}
+          path: |
+            build/*
+            tool/*
+          retention-days: 5
+      - if: matrix.arch == 'amd64'
+        run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: On a phone
+        if: matrix.arch == 'amd64'
+        uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 34, arch: x86_64, target: google_apis, profile: pixel_6, disable-animations: false, emulator-options: "-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim", script: bash ci/android.sh }
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && matrix.arch == 'amd64'"
+        with: { name: pictures-android, path: pictures, retention-days: 5 }
+
+  release: # puts the packages of a new version on a draft release, where a person adds the rest and publishes it
+    needs: [desktop, android]
+    if: github.ref_name == 'main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "{windows,linux}-*", path: out, merge-multiple: true }
+      - run: |
+          . packaging/apps.sh "$(ls apps | grep -v Kit)"; T="v$VERSION"
+          old=$(gh release view "$T" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          [ "$old" = false ] && { echo "$T is already published"; exit 0; }
+          [ "$old" = none ] && gh release create "$T" --draft --target "$GITHUB_SHA" --title "$NAME $VERSION" --notes ""
+          gh release upload "$T" out/* --clobber

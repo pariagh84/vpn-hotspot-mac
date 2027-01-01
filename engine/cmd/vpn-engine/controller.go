@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"macvpn/configfile"
+	"macvpn/convert"
 	"macvpn/front"
 	"macvpn/fulltunnel"
 	"macvpn/inject"
+	"macvpn/probe"
 	"macvpn/psiphon"
 	"macvpn/spoof"
 	"macvpn/sysproxy"
@@ -26,15 +28,15 @@ import (
 
 // Options are fixed when the engine starts.
 type Options struct {
-	Dir, Core, PsiphonConfig, Servers, Spoofer, Name string
-	BasePort                                         int
-	KeepProxy                                        bool
-	ShareOther                                       bool // share whatever VPN this Mac is using
+	Dir, Core, PsiphonConfig, Servers, Spoofer, Name, Seed string
+	BasePort                                               int
+	KeepProxy                                              bool
+	ShareOther                                             bool // share whatever VPN this Mac is using
 }
 
 // Event is one line to the app. Event names which fields matter.
 type Event struct {
-	Event   string       `json:"event"` // state, country, regions, traffic, share, file, notice
+	Event   string       `json:"event"` // state, country, regions, traffic, share, file, progress, test, check, proxies, read, using, formats, exported, notice
 	State   string       `json:"state,omitempty"`
 	Detail  string       `json:"detail,omitempty"`
 	Country string       `json:"country,omitempty"`
@@ -44,6 +46,14 @@ type Event struct {
 	Down    int64        `json:"down,omitempty"`
 	Share   *ShareStatus `json:"share,omitempty"`
 	File    *FileStatus  `json:"file,omitempty"`
+	Test    *TestStatus  `json:"test,omitempty"`
+	Check   *probe.Check `json:"check,omitempty"`
+
+	Proxies  *ProxyStatus     `json:"proxies,omitempty"`
+	Read     *[]ProxyInfo     `json:"read,omitempty"`
+	Formats  []convert.Format `json:"formats,omitempty"`
+	Exported *Exported        `json:"exported,omitempty"`
+	QR       *QR              `json:"qr,omitempty"`
 }
 
 // ShareStatus tells the app what to show about sharing.
@@ -115,6 +125,7 @@ type Controller struct {
 	shareTo int         // and the port it feeds
 	last    ShareStatus
 	name    string
+	endTest func() // stops the test that runs now
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -130,6 +141,7 @@ func newController(o Options, emit func(Event), p systemProxy, dial func(context
 	if dial == nil {
 		c.dial = c.open
 	}
+	askForTunnel(emit)
 	c.full = &fulltunnel.Tunnel{Dir: o.Dir, Spoofer: o.Spoofer,
 		Prompt: o.Name + " needs your Mac's password to cover every app. It is asked once, until you quit."}
 	if !o.KeepProxy {
@@ -173,6 +185,22 @@ func (c *Controller) Do(cmd Command) {
 			st.Info = f.Info
 		}
 		c.emit(Event{Event: "file", File: &st})
+	case "testEdges", "findSites", "testSite", "check", "findProxies", "testProxies":
+		c.stopTest()
+		c.startTest(cmd)
+	case "readProxies":
+		c.readProxies(cmd.Text)
+	case "formats":
+		c.emit(Event{Event: "formats", Formats: convert.Formats})
+	case "export":
+		c.export(cmd)
+	case "qr":
+		c.emit(Event{Event: "qr", Detail: cmd.Text, QR: drawQR(cmd.Text)})
+	case "stopTest":
+		c.stopTest()
+	case "network": // only Android sends it
+		setNetwork(cmd)
+		c.updateShare()
 	case "newPassword":
 		if _, err := front.NewShare(c.o.Dir); err != nil {
 			c.emit(Event{Event: "notice", Detail: err.Error()})
@@ -184,6 +212,7 @@ func (c *Controller) Do(cmd Command) {
 // Shutdown ends everything and puts the Mac's settings back.
 func (c *Controller) Shutdown() {
 	close(c.stop)
+	c.stopTest()
 	c.wg.Wait()
 	c.end()
 	c.mu.Lock()
@@ -334,7 +363,7 @@ func (c *Controller) serve(ctx context.Context, cmd Command, t *tunnel, proxySet
 func (c *Controller) open(ctx context.Context, cmd Command) (*tunnel, error) {
 	switch cmd.Mode {
 	case "psiphon":
-		return c.openPsiphon(ctx, cmd.Region, cmd.way)
+		return c.openPsiphon(ctx, cmd.Region, cmd.Options, cmd.way)
 	case "inject":
 		if cmd.Inject == nil {
 			return nil, errFinal{errors.New("enter the server details")}
@@ -342,6 +371,8 @@ func (c *Controller) open(ctx context.Context, cmd Command) (*tunnel, error) {
 		return c.openInject(ctx, *cmd.Inject, cmd.way)
 	case "spoof":
 		return c.openSpoof(ctx, cmd.Spoof)
+	case "telegram":
+		return c.openTelegram(ctx, cmd)
 	case "file":
 		return c.openFile(ctx, cmd.Path, cmd.way)
 	}
@@ -390,7 +421,24 @@ func (c *Controller) openFile(ctx context.Context, path string, way fulltunnel.R
 	return t, nil
 }
 
-func (c *Controller) openPsiphon(ctx context.Context, region string, way fulltunnel.Route) (*tunnel, error) {
+func (c *Controller) openPsiphon(ctx context.Context, region string, o *psiphon.Choice, way fulltunnel.Route) (*tunnel, error) {
+	var edges []string
+	if o != nil && o.UsesCDN() {
+		edges = c.liveEdges(ctx, probe.Edges(o.Edges), way)
+	}
+	if o == nil || !o.TwoSteps() {
+		return c.startPsiphon(ctx, region, o, edges, false, way, 5*time.Minute)
+	}
+	c.emit(Event{Event: "progress", Detail: "Trying Shir o Khorshid relays"})
+	t, err := c.startPsiphon(ctx, region, o, edges, false, way, 2*time.Minute)
+	if err == nil || ctx.Err() != nil {
+		return t, err
+	}
+	c.emit(Event{Event: "progress", Detail: "Trying public relays"})
+	return c.startPsiphon(ctx, region, o, edges, true, way, 5*time.Minute)
+}
+
+func (c *Controller) startPsiphon(ctx context.Context, region string, o *psiphon.Choice, edges []string, public bool, way fulltunnel.Route, limit time.Duration) (*tunnel, error) {
 	port, err := freePort()
 	if err != nil {
 		return nil, err
@@ -403,10 +451,16 @@ func (c *Controller) openPsiphon(ctx context.Context, region string, way fulltun
 	connected, lost := false, false
 	problem := make(chan string, 1)
 	p, err := psiphon.Start(psiphon.Options{Core: c.o.Core, Config: c.o.PsiphonConfig, Servers: c.o.Servers,
-		Dir: filepath.Join(c.o.Dir, "psiphon"), Region: region, Port: port, Iface: way.Iface, DNS: dns}, func(e psiphon.Event) {
+		Dir: filepath.Join(c.o.Dir, "psiphon"), Region: region, Port: port, Iface: way.Iface, DNS: dns,
+		Choice: o, Edges: edges, Public: public}, func(e psiphon.Event) {
 		switch {
 		case e.Regions != nil:
 			c.emit(Event{Event: "regions", Regions: e.Regions})
+		case e.Found:
+			c.emit(Event{Event: "progress", Detail: "Found a CDN address that works"})
+		case e.Tried > 1 && !connected:
+			c.emit(Event{Event: "progress", Detail: fmt.Sprintf("%d CDN addresses tried", e.Tried)})
+		case e.Tried > 0:
 		case e.Problem != "":
 			select {
 			case problem <- e.Problem:
@@ -435,8 +489,11 @@ func (c *Controller) openPsiphon(ctx context.Context, region string, way fulltun
 		default:
 			return nil, errors.New("the tunnel stopped")
 		}
-	case <-time.After(3 * time.Minute):
+	case <-time.After(limit):
 		p.Close()
+		if o != nil && o.Protocol != "" && o.Protocol != "auto" {
+			return nil, errFinal{errors.New("no server answered this way. Choose another protocol under More options")}
+		}
 		return nil, errors.New("no server answered")
 	}
 	done := make(chan struct{})
@@ -573,6 +630,12 @@ func (c *Controller) updateShare() {
 	if want && c.shared == nil {
 		s := st.Share
 		f, err := front.Start(front.Config{Upstream: up, Share: &s})
+		if err != nil {
+			if other, ok := front.MovePorts(c.o.Dir, s); ok {
+				s, st.Share, st.Link = other, other, other.Link(c.name)
+				f, err = front.Start(front.Config{Upstream: up, Share: &s})
+			}
+		}
 		if err != nil {
 			st.Why = "Another app is already sharing, or is using the same port."
 		} else {

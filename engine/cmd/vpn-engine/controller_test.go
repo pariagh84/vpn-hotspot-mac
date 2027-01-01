@@ -103,15 +103,18 @@ func (r *rig) set(f func()) { r.mu.Lock(); defer r.mu.Unlock(); f() }
 
 func (r *rig) wait(what string, ok func(Event) bool) Event {
 	r.t.Helper()
-	timeout := time.After(12 * time.Second)
+	timeout, why := time.After(12*time.Second), ""
 	for {
 		select {
 		case e := <-r.events:
+			if e.Share != nil {
+				why = e.Share.Why
+			}
 			if ok(e) {
 				return e
 			}
 		case <-timeout:
-			r.t.Fatalf("no %s", what)
+			r.t.Fatalf("no %s. Sharing says %q", what, why)
 		}
 	}
 }

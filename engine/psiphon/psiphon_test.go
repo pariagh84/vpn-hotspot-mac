@@ -3,6 +3,7 @@ package psiphon
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ not json
 // A stand-in core: it must be given its settings, be stopped by Close, and be
 // cleaned up when an earlier run crashed.
 func TestRunAndStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script; ci/live.py runs the real core")
+	}
 	dir := t.TempDir()
 	core := filepath.Join(dir, "core")
 	script := "#!/bin/bash\ntrap 'exit 0' INT\ncp \"$2\" " + dir + "/seen.json\necho '{\"data\":{\"count\":1},\"noticeType\":\"Tunnels\"}' >&2\nwhile :; do sleep 0.05; done\n"

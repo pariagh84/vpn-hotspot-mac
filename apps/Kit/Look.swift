@@ -172,7 +172,7 @@ struct Choices: View {
     }
 }
 
-private struct Tile: View {
+struct Tile: View {
     let icon, title, text: String
     let lit: Bool
     let end: String
@@ -380,8 +380,8 @@ private struct BarMenu: View {
             Text(tunnel.state == .connected && !tunnel.country.isEmpty ? "Connected, \(tunnel.country.countryName)" : tunnel.title)
             Button(tunnel.state == .connected ? "Disconnect" : tunnel.state == .connecting ? "Cancel" : "Connect") { tunnel.isOn ? tunnel.disconnect() : connect() }
         }
-        if tunnel.connectNow != nil { Toggle("Cover every app", isOn: $tunnel.wholeMac) }
-        Toggle("Share with iPhones", isOn: Binding(get: { tunnel.share.on }, set: { tunnel.setSharing($0) }))
+        if tunnel.connectNow != nil && tunnel.onLine == nil { Toggle("Cover every app", isOn: $tunnel.wholeMac) }
+        Toggle("Share with iPhones", isOn: Binding(get: { tunnel.share.on }, set: { on in if let f = tunnel.shareFromMenu { f(on) } else { tunnel.setSharing(on) } }))
         Divider()
         Button("Open \(title)") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         Button("Quit \(title)") { NSApp.terminate(nil) }

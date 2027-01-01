@@ -23,6 +23,11 @@ type Config struct {
 	Link string `json:"link"` // vless, vmess or trojan over TLS
 	SNI  string `json:"sni"`  // the allowed site to name
 	IP   string `json:"ip"`   // address to use instead of the link's, optional
+
+	// Seconds; 0 leaves the helper's own value.
+	Connect   int `json:"connect"`   // wait for the server to pick up
+	Confirm   int `json:"confirm"`   // wait until the decoy has passed
+	KeepAlive int `json:"keepAlive"` // quiet time before the line is checked
 }
 
 // Plan is a checked Config: what the helper does, and the outbound that uses it.
@@ -31,6 +36,7 @@ type Plan struct {
 	Helper   []byte // settings file of the helper
 	Outbound []byte
 	Server   string // where the helper connects to
+	Target   string // the same with the port
 }
 
 var hostname = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$`)
@@ -104,8 +110,17 @@ func Prepare(ctx context.Context, c Config, port int) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	helper, err := json.Marshal(map[string]any{"listeners": []any{map[string]any{
-		"listen":  net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
-		"connect": netip.AddrPortFrom(ip, uint16(remote)).String(), "fake_sni": sni}}})
-	return Plan{Name: cfg.Name, Helper: helper, Outbound: out, Server: ip.String()}, err
+	l := map[string]any{"listen": net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		"connect": netip.AddrPortFrom(ip, uint16(remote)).String(), "fake_sni": sni}
+	for k, v := range map[string]int{"conn_timeout_sec": c.Connect, "handshake_timeout_sec": c.Confirm, "keepalive_time_sec": c.KeepAlive} {
+		if v < 0 || v > 120 {
+			return Plan{}, errors.New("times must be between 1 and 120 seconds")
+		}
+		if v > 0 {
+			l[k] = v
+		}
+	}
+	helper, err := json.Marshal(map[string]any{"listeners": []any{l}})
+	return Plan{Name: cfg.Name, Helper: helper, Outbound: out, Server: ip.String(),
+		Target: netip.AddrPortFrom(ip, uint16(remote)).String()}, err
 }

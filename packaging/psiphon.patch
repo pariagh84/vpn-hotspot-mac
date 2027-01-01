@@ -31,3 +31,17 @@ index de91a25..9e2a100 100644
  	// All config fields should be set before calling Commit.
  
  	err = config.Commit(true)
+--- a/psiphon/dataStore_bolt.go
++++ b/psiphon/dataStore_bolt.go
+@@ -209,6 +209,11 @@
+ 		return nil, errors.Trace(err)
+ 	}
+ 
++	// The first start stores thousands of servers one by one, and waiting for
++	// the disk each time takes about a minute on Windows. All of it can be made
++	// again, and a damaged file is detected and replaced.
++	newDB.NoSync = true
++
+ 	// Create missing buckets.
+ 	//
+ 	// datastoreServerEntryKeysBucket and datastoreDialParameterKeysBucket

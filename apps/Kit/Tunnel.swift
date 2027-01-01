@@ -39,11 +39,17 @@ struct ShareStatus: Decodable, Equatable {
     @Published var share = ShareStatus() { didSet { if share.running != oldValue.running { stayAwake(share.running) } } }
     @Published var since: Date?
     @Published var notice: String?
+    @Published var progress = ""      // what it is doing while it connects
+    @Published var test: TestStatus?
+    @Published var check: CheckStatus?
 
     let info: AppInfo
     /// What the menu bar item does; each app sets it.
     var connectNow: (() -> Void)?
     var onFile: ((FileStatus) -> Void)?
+    /// For an app whose screens are a page: every line of the engine, and sharing from the menu.
+    var onLine: ((String) -> Void)?
+    var shareFromMenu: ((Bool) -> Void)?
     private var process: Process?
     private var input: FileHandle?
     private var pending = Data()
@@ -166,6 +172,8 @@ struct ShareStatus: Decodable, Equatable {
         var up, down: Int64?
         var share: ShareStatus?
         var file: FileStatus?
+        var test: TestStatus?
+        var check: CheckStatus?
     }
 
     private func receive(_ data: Data) {
@@ -173,11 +181,13 @@ struct ShareStatus: Decodable, Equatable {
         while let end = pending.firstIndex(of: 10) {
             let line = Data(pending[pending.startIndex..<end])
             pending = Data(pending[pending.index(after: end)...])
+            if let onLine, let text = String(data: line, encoding: .utf8) { onLine(text) }
             guard let e = try? JSONDecoder().decode(Event.self, from: line) else { continue }
             switch e.event {
             case "state":
                 let new = ConnectionState(rawValue: e.state ?? "") ?? .off
                 withAnimation(.easeInOut(duration: 0.35)) { state = new; detail = (e.detail ?? "").sentence }
+                if new != .connecting || detail != "Covering every app" { progress = "" }
                 if new == .connected { since = since ?? Date() }
                 if new == .off || new == .failed { since = nil; country = ""; sent = 0; received = 0 }
             case "country":
@@ -188,6 +198,9 @@ struct ShareStatus: Decodable, Equatable {
             case "traffic": sent = e.up ?? 0; received = e.down ?? 0
             case "share": withAnimation(.easeInOut(duration: 0.3)) { share = e.share ?? ShareStatus() }
             case "file": if let f = e.file { onFile?(f) }
+            case "progress": progress = e.detail ?? ""
+            case "test": test = e.test
+            case "check": withAnimation(.easeOut(duration: 0.25)) { check = e.check }
             case "notice": notice = e.detail
             default: break
             }

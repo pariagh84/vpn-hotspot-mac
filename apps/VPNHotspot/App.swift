@@ -21,11 +21,11 @@ struct HotspotHome: View {
                 .font(.system(size: 20, weight: .semibold)).foregroundStyle(look.text).padding(.bottom, 4)
             Group { if tunnel.share.running { HStack(spacing: 14) { Label(tunnel.sent.bytes, systemImage: "arrow.up"); Label(tunnel.received.bytes, systemImage: "arrow.down") }.monospacedDigit() } else { Text("Works with whichever VPN app you have connected") } }
                 .font(.system(size: 13)).foregroundStyle(look.muted).padding(.bottom, 16)
-            SharePanel(tunnel: tunnel).padding(18).frame(maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 14) { SharePanel(tunnel: tunnel); Tools(tunnel: tunnel) }.padding(18).frame(maxHeight: .infinity, alignment: .top)
                 .background(UnevenCard().fill(look.surface))
         }
         .background(look.bg)
-        .modifier(Shell(tunnel: tunnel, look: look, width: 420, height: 800))
+        .modifier(Shell(tunnel: tunnel, look: look, width: 420, height: 860))
     }
 }
 

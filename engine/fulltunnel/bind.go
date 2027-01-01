@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,22 +17,7 @@ func (r Route) Control(network, address string, c syscall.RawConn) error {
 	if ip := net.ParseIP(host); r.Iface == "" || ip != nil && ip.IsLoopback() {
 		return nil
 	}
-	i, err := net.InterfaceByName(r.Iface)
-	if err != nil {
-		return err
-	}
-	var serr error
-	err = c.Control(func(fd uintptr) {
-		if strings.HasSuffix(network, "6") {
-			serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_BOUND_IF, i.Index)
-		} else {
-			serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_BOUND_IF, i.Index)
-		}
-	})
-	if err == nil {
-		err = serr
-	}
-	return err
+	return bind(network, c, r.Iface)
 }
 
 // Servers' addresses, remembered because their names cannot be looked up again
@@ -103,28 +87,6 @@ func (r Route) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 		}
 	}
 	return nil, err
-}
-
-// DNS lists the servers this Mac uses now, to be asked outside the tunnel.
-func DNS() []string {
-	out, _ := exec.Command("/usr/sbin/scutil", "--dns").Output()
-	return parseDNS(string(out))
-}
-
-func parseDNS(out string) []string {
-	var list []string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "resolver #2" {
-			break
-		}
-		if k, v, ok := strings.Cut(line, ":"); ok && strings.HasPrefix(k, "nameserver") {
-			if ip, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil && ip.Zone() == "" && !ip.IsLoopback() {
-				list = append(list, ip.String())
-			}
-		}
-	}
-	return list
 }
 
 // Bind changes an Xray config so that its connections to servers stay outside

@@ -1,0 +1,24 @@
+// android.sh puts the page, the engines and the icon of one app in place and
+// gives its names: -Pkey -Pname -Pversion -Pcode -Pabi
+plugins { id "com.android.application" }
+android {
+    namespace "io.github.pariagh84.vpn"
+    compileSdk 35
+    defaultConfig {
+        applicationId "io.github.pariagh84." + key
+        minSdk 26
+        targetSdk 35
+        versionCode code as int
+        versionName project.property("version") as String
+        buildConfigField "String", "KEY", "\"$key\""
+        manifestPlaceholders = [label: project.property("label"), files: key == "payload", links: key == "kabootar"]
+        ndk { abiFilters abi }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility 17; targetCompatibility 17 }
+    // The engines are programs, and Android only starts programs that it unpacked.
+    packaging { jniLibs { useLegacyPackaging true; keepDebugSymbols += "**/*.so" } }
+    buildTypes { release { minifyEnabled false } }
+    dependenciesInfo { includeInApk false }
+    lint { checkReleaseBuilds false }
+}

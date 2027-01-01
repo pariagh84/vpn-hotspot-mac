@@ -4,14 +4,17 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
-	"strings"
+	"syscall"
+
+	"macvpn/fulltunnel"
 )
 
 // Addr is an address other devices could use to reach this Mac.
@@ -22,72 +25,10 @@ type Addr struct {
 	Hosting bool   `json:"hosting"` // this Mac is itself the hotspot
 }
 
-// hotspotNet is the range every iPhone uses for Personal Hotspot.
-var hotspotNet = net.IPNet{IP: net.IPv4(172, 20, 10, 0).To4(), Mask: net.CIDRMask(28, 32)}
-
-// Addrs lists usable addresses, best first. VPN interfaces are left out.
-func Addrs() []Addr {
-	var out []Addr
-	ifs, _ := net.Interfaces()
-	for _, i := range ifs {
-		if i.Flags&net.FlagUp == 0 || i.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
-			continue
-		}
-		as, _ := i.Addrs()
-		for _, a := range as {
-			n, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := n.IP.To4()
-			if ip == nil || !ip.IsPrivate() {
-				continue
-			}
-			e := Addr{IP: ip.String(), Iface: i.Name, IPhone: hotspotNet.Contains(ip), Hosting: strings.HasPrefix(i.Name, "bridge")}
-			if e.Hosting || e.IPhone {
-				out = append([]Addr{e}, out...)
-			} else {
-				out = append(out, e)
-			}
-		}
-	}
-	return out
-}
-
-// SystemRoute reports how this Mac itself reaches the internet: a VPN that owns
-// the default route, a proxy on this Mac, or neither.
+// SystemRoute reports how this computer itself reaches the internet: a VPN that
+// owns the default route, a proxy on this computer, or neither.
 func SystemRoute() (vpn bool, socksPort int) {
-	if out, err := exec.Command("/sbin/route", "-n", "get", "1.1.1.1").Output(); err == nil {
-		vpn = parseRoute(string(out))
-	}
-	if out, err := exec.Command("/usr/sbin/scutil", "--proxy").Output(); err == nil {
-		socksPort = parseProxy(string(out))
-	}
-	return vpn, socksPort
-}
-
-func parseRoute(s string) bool {
-	for _, l := range strings.Split(s, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(l), ":"); ok && k == "interface" {
-			v = strings.TrimSpace(v)
-			return strings.HasPrefix(v, "utun") || strings.HasPrefix(v, "ppp") || strings.HasPrefix(v, "ipsec")
-		}
-	}
-	return false
-}
-
-func parseProxy(s string) int {
-	m := map[string]string{}
-	for _, l := range strings.Split(s, "\n") {
-		if k, v, ok := strings.Cut(l, ":"); ok {
-			m[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	if h := m["SOCKSProxy"]; m["SOCKSEnable"] == "1" && (h == "127.0.0.1" || h == "localhost") {
-		p, _ := strconv.Atoi(m["SOCKSPort"])
-		return p
-	}
-	return 0
+	return fulltunnel.OverVPN(), systemSocks()
 }
 
 // LoadShare returns the saved sharing details, creating them the first time, so
@@ -113,11 +54,49 @@ func NewShare(dir string) (Share, error) {
 		b[i] = letters[int(b[i])%len(letters)]
 	}
 	s := Share{HTTPPort: 8899, SSPort: 8388, User: "iphone", Password: string(b)}
+	return s, s.save(dir)
+}
+
+func (s Share) save(dir string) error {
+	s.IP = ""
 	data, _ := json.Marshal(s)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return s, err
+		return err
 	}
-	return s, os.WriteFile(filepath.Join(dir, "sharing.json"), data, 0o600)
+	return os.WriteFile(filepath.Join(dir, "sharing.json"), data, 0o600)
+}
+
+// reserved tells whether Windows refuses a port to everybody. Hyper-V, WSL and
+// Docker set aside ranges that change with every start of the computer.
+var reserved = func(err error) bool {
+	var n syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &n) && n == 10013 // WSAEACCES
+}
+
+// MovePorts chooses and saves other ports in place of the ones that no program
+// can have. It leaves a port alone that another app uses, because phones know it.
+func MovePorts(dir string, s Share) (Share, bool) {
+	moved := false
+	for _, port := range []*int{&s.HTTPPort, &s.SSPort} {
+		try := func(n int) error {
+			l, err := net.Listen("tcp", net.JoinHostPort(s.IP, strconv.Itoa(n)))
+			if err == nil {
+				_ = l.Close()
+			}
+			return err
+		}
+		if err := try(*port); err == nil || !reserved(err) {
+			continue
+		}
+		for k := 1; k < 40; k++ {
+			n := 10000 + (*port+k*997)%30000
+			if try(n) == nil {
+				*port, moved = n, true
+				break
+			}
+		}
+	}
+	return s, moved && s.save(dir) == nil
 }
 
 // Link is the address a phone app imports, usually by scanning it.

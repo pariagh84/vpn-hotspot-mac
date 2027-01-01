@@ -4,16 +4,8 @@
 # psiphon-config.json and servers.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=1.1
 EXTRA=""
-case "$1" in
-  ShirOKhorshid) NAME="Shir o Khorshid" ID=shir-o-khorshid NEED="psiphon-core" DATA="psiphon-config.json servers.txt" ;;
-  AzadiTunnel)   NAME="AzadiTunnel" ID=azadi-tunnel NEED="psiphon-core" DATA="psiphon-config.json servers.txt" ;;
-  SNISpoofer)    NAME="SNI Spoofer" ID=sni-spoofer NEED="sni-spoof-rs" DATA="" ;;
-  Injector)      NAME="Payload Tunnel" ID=payload-tunnel NEED="" DATA="" ;;
-  VPNHotspot)    NAME="VPN Hotspot" ID=vpn-hotspot NEED="" DATA="" ;;
-  *) echo "unknown app" >&2; exit 2 ;;
-esac
+. packaging/apps.sh "$1"
 if [ "$1" = Injector ]; then # the files it opens
   type() { echo "<dict><key>UTTypeIdentifier</key><string>local.payload-tunnel.$1</string><key>UTTypeDescription</key><string>$2</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array>$3</array></dict></dict>"; }
   EXTRA="<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>VPN configuration</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>local.payload-tunnel.ehi</string><string>local.payload-tunnel.hat</string></array></dict></array>
@@ -24,9 +16,10 @@ A="$T/dmg/$NAME.app"; C="$A/Contents"
 mkdir -p "$C/MacOS" "$C/Helpers" "$C/Resources/Licenses" build
 swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o "$C/MacOS/$NAME" apps/Kit/*.swift $(find "apps/$1" -name '*.swift')
 for f in vpn-engine $NEED; do cp "$CORES/$f" "$C/Helpers/"; done
-for f in $DATA; do cp "$CORES/$f" "$C/Resources/"; done
+for f in $DATA; do [ -f "$CORES/$f" ] && cp "$CORES/$f" "$C/Resources/" || cp "assets/$1/$f" "$C/Resources/"; done
 case "$1" in
   ShirOKhorshid) cp assets/ShirOKhorshid/lion.png "$C/Resources/" ;;
+  Kabootar) /usr/bin/python3 ui/bundle.py kabootar "$C/Resources/page.html" ;;
   AzadiTunnel) cp assets/AzadiTunnel/GrandHotel-Regular.ttf "$C/Resources/"; sips -z 128 128 assets/AzadiTunnel/icon-original.png --out "$C/Resources/logo.png" >/dev/null ;;
 esac
 cp packaging/licenses/* "$C/Resources/Licenses/"
