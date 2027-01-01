@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,12 +78,30 @@ type rig struct {
 	dials  int
 }
 
+// freePair finds two free ports side by side. It stays below the numbers that
+// systems hand out by themselves, which other tests could get in the meantime.
+func freePair() int {
+	for {
+		p := 22000 + 2*rand.IntN(5000)
+		a, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			continue
+		}
+		b, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p+1))
+		a.Close()
+		if err == nil {
+			b.Close()
+			return p
+		}
+	}
+}
+
 func newRig(t *testing.T, o Options) *rig {
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "loc=DE\n") }))
 	front.ProbeURL = web.URL
 	r := &rig{t: t, proxy: &fakeProxy{on: true}, events: make(chan Event, 500)}
 	o.Dir = t.TempDir()
-	o.BasePort, _ = freePort()
+	o.BasePort = freePair()
 	r.Controller = newController(o, func(e Event) { r.events <- e }, r.proxy, func(context.Context, Command) (*tunnel, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -103,18 +122,21 @@ func (r *rig) set(f func()) { r.mu.Lock(); defer r.mu.Unlock(); f() }
 
 func (r *rig) wait(what string, ok func(Event) bool) Event {
 	r.t.Helper()
-	timeout, why := time.After(12*time.Second), ""
+	timeout, why, last := time.After(12*time.Second), "", ""
 	for {
 		select {
 		case e := <-r.events:
 			if e.Share != nil {
 				why = e.Share.Why
 			}
+			if e.Event == "state" {
+				last = e.State + " " + e.Detail
+			}
 			if ok(e) {
 				return e
 			}
 		case <-timeout:
-			r.t.Fatalf("no %s. Sharing says %q", what, why)
+			r.t.Fatalf("no %s. Sharing says %q, the connection says %q", what, why, last)
 		}
 	}
 }

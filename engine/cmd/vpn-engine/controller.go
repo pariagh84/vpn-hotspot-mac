@@ -115,6 +115,7 @@ type Controller struct {
 	full  wholeMac
 	dial  func(context.Context, Command) (*tunnel, error)
 
+	shareMu sync.Mutex // one updateShare at a time; taken before mu
 	mu      sync.Mutex
 	sess    *session
 	up      bool
@@ -309,7 +310,7 @@ func (c *Controller) serve(ctx context.Context, cmd Command, t *tunnel, proxySet
 	t.up.Way = cmd.way
 	f, err := front.Start(front.Config{LocalSocks: socks, LocalHTTP: http, Upstream: t.up})
 	if err != nil {
-		return errFinal{fmt.Errorf("another app is using port %d: %w", socks, err)}
+		return errFinal{fmt.Errorf("another app is using port %d or %d. Close it and try again", socks, http)}
 	}
 	defer f.Close()
 	// "Connected" has to mean that pages load, so load one first.
@@ -607,6 +608,8 @@ var (
 // updateShare starts, moves or stops sharing to match the network, the tunnel
 // and the user's wish.
 func (c *Controller) updateShare() {
+	c.shareMu.Lock() // also while telling the window, or it could hear the news in the wrong order
+	defer c.shareMu.Unlock()
 	c.mu.Lock()
 	st := ShareStatus{On: c.shareOn}
 	var up front.Upstream
