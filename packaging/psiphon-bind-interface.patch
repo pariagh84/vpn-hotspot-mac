@@ -1,0 +1,33 @@
+diff --git a/ConsoleClient/main.go b/ConsoleClient/main.go
+index de91a25..9e2a100 100644
+--- a/ConsoleClient/main.go
++++ b/ConsoleClient/main.go
+@@ -100,6 +100,12 @@ func main() {
+ 		flag.StringVar(&tunDNSServers, "tunDNSServers", "8.8.8.8,8.8.4.4", "Comma-delimited list of tun bypass DNS server IP addresses")
+ 	}
+ 
++	// The Mac apps route everything into a tun device of their own. The
++	// connections to Psiphon servers must not follow.
++	var bindInterface, bindDNSServers string
++	flag.StringVar(&bindInterface, "bindInterface", "", "make all outbound connections on the specified interface")
++	flag.StringVar(&bindDNSServers, "bindDNSServers", "8.8.8.8,1.1.1.1", "Comma-delimited list of DNS servers to use with bindInterface")
++
+ 	var noticeFilename string
+ 	flag.StringVar(&noticeFilename, "notices", "", "notices output file (defaults to stderr)")
+ 
+@@ -202,6 +208,15 @@ func main() {
+ 		defer tunDeviceFile.Close()
+ 	}
+ 
++	if bindInterface != "" {
++		provider := &tunProvider{
++			bindInterface: bindInterface,
++			dnsServers:    strings.Split(bindDNSServers, ","),
++		}
++		config.DeviceBinder = provider
++		config.DNSServerGetter = provider
++	}
++
+ 	// All config fields should be set before calling Commit.
+ 
+ 	err = config.Commit(true)
